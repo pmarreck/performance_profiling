@@ -56,7 +56,8 @@ function M.evaluate(job,policy)
 		elseif (p.exit_code and p.exit_code~=0) or signaled then verdict=worst(verdict,'FAIL'); why[#why+1]=p.name..' exited unsuccessfully' end
 		if p.status=='unknown' then
 			k.unknown=k.unknown+1
-			if p.kind=='execute' or p.kind=='mixed' then exact=false; reasons[#reasons+1]=p.name..' execution time unknown' end
+			if p.recording_failed then exact=false; reasons[#reasons+1]=p.name..' recording failed'
+			elseif p.kind=='execute' or p.kind=='mixed' then exact=false; reasons[#reasons+1]=p.name..' execution time unknown' end
 		elseif not (integer(p.start_ns) and integer(p.end_ns) and p.end_ns>=p.start_ns) then
 			clock_ok=false; reasons[#reasons+1]='clock error in '..tostring(p.name)
 		else

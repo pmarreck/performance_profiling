@@ -99,6 +99,26 @@ for _,bad in ipairs({'0','256','-1','x','7.5'}) do
 	assert(r.rc==2,'invalid --skip-exit accepted: '..bad)
 end
 
+-- A recorder error after dispatch cannot change the child's result or imply
+-- that the execution ledger contains all of the work.
+for _,code in ipairs({0,3,77}) do
+	local job='refused-'..code
+	local calls=scratch..'/'..job..'.calls'
+	begin(job)
+	r=span(job,'first','execute',{'true'})
+	assert(r.rc==0,'could not record first span: '..r.stderr)
+	local path=scratch..'/performance-profile-latency/'..job..'.ndjson'
+	local mode=assert(uv.fs_stat(path)).mode % 512
+	assert(uv.fs_chmod(path,tonumber('400',8)))
+	r=span(job,'second','execute',{'sh','-c','printf "called\\n" >> "$1"; exit "$2"','sh',calls,tostring(code)},{'--skip-exit','77'})
+	assert(uv.fs_chmod(path,mode))
+	assert(slurp(calls)=='called\n','a recorder failure changed the number of dispatches')
+	assert(r.rc==code,'a recorder failure changed exit '..code..' to '..r.rc..': '..r.stderr)
+	assert(r.stderr:find('recording failed',1,true),'recording failure was not reported')
+	r,record=finish(job,{'--correctness',code==0 and 'pass' or (code==77 and 'incomplete' or 'fail')})
+	assert(record and record.latency=='UNMEASURED' and not record.comparable,'the partial ledger counted as complete')
+end
+
 -- A stamped span covers time the recorder did not wrap, such as entering a
 -- shell that then runs the suite: stamp outside, record it from inside.
 local function stamp() local r=cli({'stamp'}); return r,r.stdout:match('^(%d+)\n$') end
@@ -123,6 +143,29 @@ for _,p in ipairs(record.phases) do if p.name=='shell entry' and p.kind=='setup'
 assert(entry and entry.start_ns==tonumber(since) and entry.end_ns>entry.start_ns,'stamped span not recorded from its stamp')
 assert(record.kinds.setup.elapsed_ns==entry.end_ns-entry.start_ns,'setup time not taken from the stamped span')
 for _,p in ipairs(record.phases) do assert(p.end_ns>=p.start_ns,'negative phase '..p.name) end
+
+-- An external runner owns dispatch. A stamped outcome only records the
+-- supplied result, so an error from the recorder is safe to handle separately.
+begin('external')
+local _,external_start=stamp()
+local external_calls=scratch..'/external.calls'
+local child=process.run({'sh','-c','printf "called\\n" >> "$1"; exit 77','sh',external_calls},{cwd=fixture})
+assert(child.rc==77,'external command did not return its skip status')
+r=span('missing-external','unit tests','execute',nil,{'--since',external_start,'--exit-code',tostring(child.rc),'--skip-exit','77'})
+assert(r.rc==1 and r.stderr:find('no begin',1,true),'missing external ledger should report a recorder error')
+r=span('external','unit tests','execute',nil,{'--since',external_start,'--exit-code',tostring(child.rc),'--skip-exit','77'})
+assert(r.rc==0,'could not record external outcome: '..r.stderr)
+assert(slurp(external_calls)=='called\n','external command was not invoked exactly once')
+for _,bad in ipairs({{'--exit-code','0'},{'--since',external_start,'--exit-code','-1'},{'--since',external_start,'--exit-code','256'},
+	{'--since',external_start,'--exit-code','1.5'},{'--status','unknown','--exit-code','0'}}) do
+	r=span('external','bad','execute',nil,bad)
+	assert(r.rc==2,'invalid external outcome accepted: '..table.concat(bad,' '))
+end
+r=span('external','bad','execute',{'true'},{'--since',external_start,'--exit-code','0'})
+assert(r.rc==2,'external outcome accepted a command')
+r,record=finish('external',{'--correctness','pass'})
+assert(r.rc==1 and record and record.correctness=='INCOMPLETE','external skip outcome was lost')
+assert(slurp(history..'/latency_fixture.latency--external.ndjson'):find('"exit_code":77',1,true),'external outcome was not stored')
 
 -- An incomplete inventory is not a pass.
 begin('partial')

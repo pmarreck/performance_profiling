@@ -15,21 +15,22 @@ local function utc()
 	return os.date('!%Y-%m-%dT%H:%M:%S',sec)..('.%03dZ'):format(math.floor(usec/1000))
 end
 local function now_ns() return tonumber(uv.hrtime()) end
-local USAGE=[[usage: performance-profile latency begin|stamp|span|finish [options]
+local USAGE=[=[usage: performance-profile latency begin|stamp|span|finish [options]
   begin  --job ID [--config PATH]          Start a job: timestamp and source identity
   stamp                                    Print the monotonic clock (ns) for a later span --since
   span   --job ID --name NAME --kind KIND [--fresh true|false] [--cache hit|miss|partial|unknown]
-         [--skip-exit CODE] [--status unknown | --since NS | -- COMMAND...]
+         [--skip-exit CODE] [--status unknown | --since NS [--exit-code CODE] | -- COMMAND...]
                                            Run COMMAND with stdio and exit status passed through;
                                            exit CODE (1-255, e.g. 77) records a skip: INCOMPLETE;
                                            --since records from a stamp (taken after begin) to now
+                                           --exit-code records an outcome without running a command
   finish --job ID --correctness pass|fail|incomplete|error [--config PATH] [--history-url URL]
          [--suite NAME] [--profile NAME] [--concurrency N] [--notify-state PATH]
          [--tests-declared N] [--tests-executed N] [--tests-skipped N] [--tests-failed N]
 Kinds: queue setup dependency nix_eval compile execute mixed deliver other.
 Argv and environment are never recorded. Over budget warns (exit 0) unless the
 project's latency.enforce is true. Exit 1 when correctness is not PASS.
-]]
+]=]
 local function scratch_dir()
 	local dir=(os.getenv('TMPDIR') or '/tmp')..'/performance-profile-latency'
 	uv.fs_mkdir(dir,tonumber('700',8))
@@ -41,10 +42,22 @@ local function job_path(job)
 	return scratch_dir()..'/'..job..'.ndjson'
 end
 local function append(path,record,flags)
-	local fd=assert(uv.fs_open(path,flags or 'a',tonumber('600',8)))
 	local line=json.encode(record)..'\n'
+	local fd=assert(uv.fs_open(path,flags or 'a',tonumber('600',8)))
 	-- One write of one line, so parallel spans appending to a job do not interleave.
-	local n=assert(uv.fs_write(fd,line,-1)); assert(uv.fs_close(fd)); assert(n==#line,'short scratch write')
+	local n,write_error=uv.fs_write(fd,line,-1)
+	local closed,close_error=uv.fs_close(fd)
+	assert(n,write_error); assert(closed,close_error); assert(n==#line,'short scratch write')
+end
+local function record_command_span(path,span)
+	local ok,err=pcall(append,path,span)
+	if ok then return end
+	local missing={type='span',name=span.name,kind=span.kind,status='unknown',recording_failed=true,
+		exit_code=span.exit_code,signal=span.signal,spawn_error=span.spawn_error,skip_exit=span.skip_exit}
+	local saved,save_error=pcall(append,path..'.unrecorded',missing)
+	local warning='recording failed: '..tostring(err)
+	if not saved then warning=warning..'; could not save missing-span evidence: '..tostring(save_error) end
+	return warning
 end
 local function load_config(options)
 	local path=assert(uv.fs_realpath(options.config or 'profiling.json'))
@@ -90,6 +103,12 @@ local function span(options,command)
 		skip_exit=tonumber(options.skip_exit)
 		if not options.skip_exit:match('^%d+$') or skip_exit<1 or skip_exit>255 then return 2,'--skip-exit must be an exit code 1-255' end
 	end
+	local exit_code
+	if options.exit_code then
+		if not options.since then return 2,'--exit-code requires --since' end
+		exit_code=options.exit_code:match('^%d+$') and tonumber(options.exit_code)
+		if not exit_code or exit_code>255 then return 2,'--exit-code must be an exit code 0-255' end
+	end
 	local path=job_path(options.job)
 	if not uv.fs_lstat(path) then return 1,'job '..options.job..' has no begin; run latency begin first' end
 	local s={type='span',name=options.name,kind=options.kind,cache=options.cache,fresh=options.fresh and options.fresh=='true' or nil,skip_exit=skip_exit,wrapper_start_ns=started_ns}
@@ -103,11 +122,18 @@ local function span(options,command)
 		-- the suite): from a stamp to this process's start, which is
 		-- system-wide monotonic on one host. A stamp older than the job's begin
 		-- is a stale value leaked from another run, not this job's time.
-		if command or skip_exit then return 2,'--since records no command and no exit status' end
+		if command then return 2,'--since records without running a command' end
+		if skip_exit and not exit_code then return 2,'--skip-exit with --since requires --exit-code' end
 		local since=options.since:match('^%d+$') and tonumber(options.since)
 		local f=assert(io.open(path,'rb')); local b=json.decode(f:read('*l')); f:close()
 		if not since or since<b.begin_ns or since>started_ns then return 2,'--since must be a stamp taken after this job began' end
 		s.status='measured'; s.stamped=true; s.start_ns=since; s.end_ns=started_ns; s.wrapper_end_ns=now_ns()
+		if exit_code then
+			s.exit_code=exit_code
+			local warning=record_command_span(path,s)
+			if warning then return 1,warning end
+			return 0
+		end
 		append(path,s); return 0
 	end
 	if not command or #command==0 then return 2,'COMMAND required after --' end
@@ -124,10 +150,10 @@ local function span(options,command)
 		s.end_ns=now_ns(); s.exit_code=rc; s.signal=signal
 	end
 	s.wrapper_end_ns=now_ns()
-	append(path,s)
-	if s.spawn_error then return 127 end
-	if signal and signal~=0 then return 128+signal end
-	return rc
+	local warning=record_command_span(path,s)
+	if s.spawn_error then return 127,warning end
+	if signal and signal~=0 then return 128+signal,warning end
+	return rc,warning
 end
 
 local function cohort(options)
@@ -185,11 +211,17 @@ local function finish(options)
 	end
 	f:close()
 	assert(b and b.project==cfg.project,'job began under a different project')
+	local unrecorded=path..'.unrecorded'
+	if uv.fs_lstat(unrecorded) then
+		local missing=assert(io.open(unrecorded,'rb'))
+		for line in missing:lines() do spans[#spans+1]=json.decode(line) end
+		missing:close()
+	end
 	local after=provenance().tree_identity(root)
 	local history=storage:read_latency()
 	local phases={{name='begin',kind='instrumentation',status='measured',start_ns=b.begin_ns,end_ns=b.identity_end_ns}}
 	for _,s in ipairs(spans) do
-		local p={name=s.name,kind=s.kind,status=s.status,start_ns=s.start_ns,end_ns=s.end_ns,exit_code=s.exit_code,signal=s.signal,spawn_error=s.spawn_error,skip_exit=s.skip_exit,fresh=s.fresh,cache=s.cache,start_utc=s.start_utc}
+		local p={name=s.name,kind=s.kind,status=s.status,start_ns=s.start_ns,end_ns=s.end_ns,exit_code=s.exit_code,signal=s.signal,spawn_error=s.spawn_error,skip_exit=s.skip_exit,fresh=s.fresh,cache=s.cache,start_utc=s.start_utc,recording_failed=s.recording_failed}
 		phases[#phases+1]=p
 		-- Wrapper time around each child is instrumentation overhead, kept visible.
 		if s.status=='measured' then
@@ -216,6 +248,7 @@ local function finish(options)
 	storage:write_latency(r)
 	local written=now_ns()
 	os.remove(path)
+	os.remove(unrecorded)
 	local decision,state=decide(r,options.notify_state)
 	local out={}; for k,v in pairs(r) do out[k]=v end; out.history_write_ns=written-before_write
 	io.write(json.encode(out)..'\n')
@@ -226,7 +259,7 @@ end
 function M.main(args)
 	local verb=table.remove(args,1)
 	if verb==nil or verb=='--help' or verb=='-h' then io.write(USAGE); return verb and 0 or 2 end
-	local keys={['--job']='job',['--config']='config',['--history-url']='history_url',['--name']='name',['--kind']='kind',['--fresh']='fresh',['--cache']='cache',['--status']='status',['--skip-exit']='skip_exit',['--since']='since',['--correctness']='correctness',['--suite']='suite',['--profile']='profile',['--concurrency']='concurrency',['--notify-state']='notify_state',['--tests-declared']='tests_declared',['--tests-executed']='tests_executed',['--tests-skipped']='tests_skipped',['--tests-failed']='tests_failed'}
+	local keys={['--job']='job',['--config']='config',['--history-url']='history_url',['--name']='name',['--kind']='kind',['--fresh']='fresh',['--cache']='cache',['--status']='status',['--skip-exit']='skip_exit',['--since']='since',['--exit-code']='exit_code',['--correctness']='correctness',['--suite']='suite',['--profile']='profile',['--concurrency']='concurrency',['--notify-state']='notify_state',['--tests-declared']='tests_declared',['--tests-executed']='tests_executed',['--tests-skipped']='tests_skipped',['--tests-failed']='tests_failed'}
 	local options,command=parse(args,keys,{})
 	if not options then io.stderr:write(command..'\n'); return 2 end
 	local handlers={begin=begin,stamp=function() io.write(('%.0f\n'):format(now_ns())); return 0 end,span=span,finish=finish}

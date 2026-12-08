@@ -151,7 +151,19 @@ Added October 22, 2026: a span may instead run from a monotonic stamp
 (`latency stamp`, then `span --since NS`) to the start of the recording
 process, for time spent before the recorder can run, such as entering a
 development shell. The stamp must not predate the job's begin, and the span
-has no command or exit status. The recorder keeps no open-span state.
+runs no command. The recorder keeps no open-span state.
+
+A caller that runs its own command can preserve that command's result and
+then record it with `span --since NS --exit-code CODE`. The exit code may
+be 0 through 255, and `--skip-exit` is available when an exit code is supplied.
+This invocation returns the recording result. Keep the command result
+separately and treat a recording error as missing timing evidence.
+
+When a wrapped command has already run, `span` preserves its exit status
+even if recording fails. The recorder warns on stderr and tries to save an
+unknown span with the original outcome so that `finish` can report missing
+timing evidence. A warning that this evidence also failed to save means the
+caller must discard the incomplete measurement.
 
 ## Evidence and adoption
 
