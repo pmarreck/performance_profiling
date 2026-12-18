@@ -51,9 +51,9 @@ function A.g(y) return y end
 ]==],'p::f,p::A.g')
 names('rb','module M\nclass N\ndef self.get(x) = x\nend\nend','p::M::N.get')
 names('roc',[=[
-str = """
-fake = |x| x
-"""
+str =
+    \\fake = |x| x
+    \\another = |xs| xs
 # fake2 = |y| y
 step =
     |x| x
@@ -64,3 +64,30 @@ names('zig','extern fn missing() void;\nfn real() void {}','p::real')
 assert(not pcall(inventory,'bad.c','bad','int foo( { broken }'))
 assert(not pcall(inventory,'bad.xyz','bad','whatever'))
 print('PASS: module, clause, overload, multiline, prototype, malformed input and dialect controls')
+-- One field is sufficient to disambiguate a record pattern from a block.
+local roc=inventory('Demo.roc','app',[=[
+# @big_o {"function":"app::scan","id":"scan","n":"items","work":"visits","model":"O(n)"}
+{ scan } = { scan: |xs| xs }
+]=])
+assert(#roc==1 and roc[1].name=='app::scan' and roc[1].claim.id=='scan')
+names('roc',[=[
+Stats := {}.{
+    scan = |xs| {
+        inner = |x| x
+        inner(xs)
+    }
+    T(a) :: [Foo(a)].{
+        call! = || 1
+    }
+}
+scan = |xs| xs
+]=],'p::Stats::scan,p::Stats::scan::inner,p::Stats::T::call!,p::scan')
+names('roc',[=[
+(first, other) = (|n| n, 42)
+{ value, callback } = { callback: |x| x, value: 42 }
+plain = (|n| n)
+list = [|x| x]
+]=],'p::first,p::callback,p::plain')
+assert(not pcall(inventory,'Broken.roc','app','scan = |x| {'))
+assert(not pcall(inventory,'Broken.roc','app','str = """\nfake = |x| x\n"""'))
+print('PASS: Roc record and tuple destructuring, nested scopes and syntax failures')

@@ -50,11 +50,29 @@
         "type": "github"
       }
     },
+    "roc-grammar": {
+      "flake": false,
+      "locked": {
+        "lastModified": 1797629469,
+        "narHash": "sha256-ugns/UZwUFdxeBsAXHfhNORgvVipS7AlHUVStKuayCg=",
+        "owner": "pmarreck",
+        "repo": "tree-sitter-roc",
+        "rev": "d50ea9dcebb5410ef990f1e5339590f38d37478e",
+        "type": "github"
+      },
+      "original": {
+        "owner": "pmarreck",
+        "repo": "tree-sitter-roc",
+        "rev": "d50ea9dcebb5410ef990f1e5339590f38d37478e",
+        "type": "github"
+      }
+    },
     "root": {
       "inputs": {
         "dotfiles": "dotfiles",
         "nixpkgs": "nixpkgs",
-        "printable-binary": "printable-binary"
+        "printable-binary": "printable-binary",
+        "roc-grammar": "roc-grammar"
       }
     }
   },

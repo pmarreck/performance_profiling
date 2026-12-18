@@ -1,21 +1,32 @@
 {
 	description = "Language-neutral complexity and memory gates with external immutable history";
 	inputs.nixpkgs.url = "github:NixOS/nixpkgs/e513db7b0a65def6f6e17bb55195dfe510871944";
+	# Includes single-field record patterns (faldor20/tree-sitter-roc#54).
+	inputs.roc-grammar = {
+		url = "github:pmarreck/tree-sitter-roc/d50ea9dcebb5410ef990f1e5339590f38d37478e";
+		flake = false;
+	};
 	inputs.printable-binary = {
 		url = "github:pmarreck/printable_binary/cdefa95e4590fa016967e0e6ccb3b96c19c44c7e";
 		flake = false;
 	};
 	inputs.dotfiles = { url = "github:pmarreck/dotfiles/20184a1fba9cc3fba49fa0ab6ff94431d1842ecc"; flake = false; };
-	outputs = { self, nixpkgs, printable-binary, dotfiles }:
+	outputs = { self, nixpkgs, roc-grammar, printable-binary, dotfiles }:
 		let
 			moduleContract = import ./tests/nix/history-storage.nix { lib = nixpkgs.lib; };
 			systems = [ "x86_64-linux" "aarch64-linux" "aarch64-darwin" ];
 			all = nixpkgs.lib.genAttrs systems;
 			pkgsFor = system: nixpkgs.legacyPackages.${system};
 			luaFor = pkgs: pkgs.luajit.withPackages (p: [ p.lua-cjson p.luv ]);
-			# All parsers and the C API come from the same locked nixpkgs.
+			rocParser = pkgs: pkgs.tree-sitter.buildGrammar {
+				language = "roc";
+				version = roc-grammar.shortRev;
+				src = roc-grammar;
+			};
+			# Use the same Tree-sitter build infrastructure for all seven grammars.
 			parsers = pkgs: builtins.toJSON ({
 				runtime = "${pkgs.tree-sitter}/lib/libtree-sitter${pkgs.stdenv.hostPlatform.extensions.sharedLibrary}";
+				roc = "${rocParser pkgs}/parser";
 			} // pkgs.lib.genAttrs [ "elixir" "ruby" "lua" "zig" "rust" "c" ]
 				(name: "${pkgs.tree-sitter.builtGrammars."tree-sitter-${name}"}/parser"));
 			# util-linux provides taskset for pinned (single-core/multicore) cases on Linux.

@@ -106,11 +106,11 @@ function M.scan(path,module,src)
 		seen[name]=true
 		rows[#rows+1]={name=name,line=line,path=path,claim=claim}
 	end
+	local ok,root=pcall(require('syntax'),lang,src)
+	if not ok then error(path..': '..root,0) end
 	if lang=='roc' then
-		require('roc_inventory')(src,module,emit,comment)
+		require('roc_inventory')(root,src,module,emit,comment)
 	else
-		local ok,root=pcall(require('syntax'),lang,src)
-		if not ok then error(path..': '..root,0) end
 		visit(lang,src,root,module,emit,comment)
 	end
 	for line in pairs(marks) do problem(line,'orphan @big_o') end

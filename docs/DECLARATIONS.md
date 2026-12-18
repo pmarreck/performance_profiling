@@ -93,18 +93,28 @@ Existing projects without these fields retain their existing behavior.
 | Elixir .ex and .exs | # | `demo::Store::get/1` |
 | Ruby .rb | # | `demo::Store#get` or `demo::Store.get` |
 | LuaJIT .lua | -- | `demo::Store:get` |
-| Roc .roc | # | `demo::get` |
+| Roc .roc | # | `demo::get` or `demo::Store::get` |
 | Zig .zig | // | `demo::Store::get` |
 | Rust .rs | // | `demo::Store::get` |
 | C .c and .h | // | `demo::get` |
 
-The flake provides Tree-sitter and six grammars from the same pin.
+All seven adapters use Tree-sitter. The flake pins nixpkgs for the runtime
+and six grammars. The [Roc grammar](https://github.com/pmarreck/tree-sitter-roc/commit/d50ea9dcebb5410ef990f1e5339590f38d37478e)
+is pinned separately for [single-field record patterns](https://github.com/faldor20/tree-sitter-roc/pull/54).
 Syntax errors in those grammars fail discovery. Elixir clauses share the
 first declaration for a name and arity. Place comments after attributes
 and directly before the function. C prototypes and bodyless Zig externs
-are excluded. Roc uses a narrower lexical reader for named `name = |args|`
-bindings, including a line break after `=`. It masks strings and comments,
-does not validate Roc syntax and uses the configured module as the namespace.
+are excluded.
+
+Roc qualifies nested type methods and local functions under the module
+prefix. Recheck old names with `inventory` before migrating an existing case.
+It recognizes direct lambdas, including matching literal record fields by
+name and tuple elements by position. For example, `{ scan } = { scan: |xs| xs }`
+binds `demo::scan`. Give each annotated function its own binding line.
+Computed values and references to functions defined elsewhere need separate
+review. The parser rejects unsupported syntax without falling back to text
+matching. Known gaps in this pin include where aliases and package headers
+with no body. Exclude pure manifests from the source list.
 
 Coverage is limited to the listed files and recognized syntax. Check the
 inventory on adoption. Anonymous functions, generated or dynamically
