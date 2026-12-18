@@ -5,6 +5,11 @@
 Complexity, timing and memory gates with external, inspectable measurement history.
 LuaJIT handles the policy; a project's benchmark CLI performs and verifies its work.
 
+[Per-function Big-O declarations](docs/DECLARATIONS.md) connect named functions
+in Elixir, Ruby, LuaJIT, Roc, Zig, Rust and C to growth and fixed-size cases.
+Try `performance-profile inventory --source src/core.lua --module core` to
+inspect coverage without running the source.
+
 Implemented first version: project-configured file URLs, immutable project-named
 NDJSON records, two-sided percentage/SD comparisons, explicit baseline epochs,
 one timing retry, isolated retry diagnostics, allocation cleanup checks, CPU and

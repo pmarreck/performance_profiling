@@ -9,14 +9,28 @@ end
 local function main()
 	local uv=require('luv')
 	local json=require('json')
+	local function read(path)
+		local file=assert(io.open(path,'rb'))
+		local content,err=file:read('*a')
+		file:close()
+		return assert(content,err)
+	end
+	local function print_inventory(rows)
+		io.write(#rows>0 and json.encode(rows) or '[]','\n')
+		return 0
+	end
 	local options={config='profiling.json'}
 	local verb='run'
 	local keys={['--config']='config',['--history-url']='history_url',['--mode']='mode',['--case']='case',['--seed']='seed',['--run']='target',['--reason']='reason',['--run-id']='run_id'}
+	keys['--source']='source'
+	keys['--module']='module'
 	local i=1
 	while i<=#arg do
 		local a=arg[i]
 		if a=='--help' or a=='-h' then
-			io.write([[usage: performance-profile [run|history|accept|latency] [options]
+			io.write([=[usage: performance-profile [run|inventory|declarations|history|accept|latency] [options]
+  inventory --source PATH --module NAME  List named functions and any @big_o claims
+  declarations        Check @big_o inventory and paired cases without running probes
   --config PATH       Project JSON configuration (default profiling.json)
   --history-url URL   Override project history directory (absolute file:// URL)
   --mode cg|mg|bm     Select gate/suite; omitted runs all configured cases
@@ -32,22 +46,38 @@ local function main()
 History URL precedence: CLI > PERFORMANCE_HISTORY_URL > project history_url.
 No automatic approval. One timing retry; diagnostics never enter the baseline.
 Exit 0 pass/approved, 1 failure/error, 2 usage, 3 unbaselined/inconclusive.
-]])
+]=])
 			return 0
 		elseif a=='--about' then
 			local u=uv.os_uname(); io.write('performance-profile 0.1.0: complexity and memory gates with immutable external history ('..u.sysname..' '..u.machine..')\n'); return 0
-		elseif a=='run' or a=='history' or a=='accept' then verb=a
+		elseif a=='run' or a=='history' or a=='accept' or a=='declarations' or a=='inventory' then verb=a
 		elseif a=='--json' or a=='--simple' then
 		elseif keys[a] then i=i+1; if not arg[i] then io.stderr:write('missing value for '..a..'\n'); return 2 end; options[keys[a]]=arg[i]
 		else io.stderr:write('unknown argument '..a..'\n'); return 2 end
 		i=i+1
 	end
+	if verb=='inventory' then
+		if not options.source or not options.module then io.stderr:write('inventory requires --source and --module\n'); return 2 end
+		return print_inventory(require('discovery').scan(options.source,options.module,read(options.source)))
+	elseif options.source or options.module then
+		io.stderr:write('--source and --module require inventory\n'); return 2
+	end
 	if options.mode and options.mode~='cg' and options.mode~='mg' and options.mode~='bm' then io.stderr:write('invalid mode\n'); return 2 end
 	local process=require('process')
 	local config=require('config')
 	local cfgpath=assert(uv.fs_realpath(options.config))
-	local f=assert(io.open(cfgpath,'rb')); local cfg=config.validate(json.decode(f:read('*a'))); f:close()
+	local cfg=config.validate(json.decode(read(cfgpath)))
 	local root=cfgpath:match('^(.*)/[^/]+$')
+	local declared=cfg.big_o~=nil
+	for _,case in ipairs(cfg.cases) do if case.big_o~=nil then declared=true end end
+	if verb=='declarations' or (verb=='run' and declared) then
+		local rows=require('big_o').bind(cfg,function(path)
+			local full=assert(uv.fs_realpath(root..'/'..path))
+			assert(full:sub(1,#root+1)==root..'/' and uv.fs_stat(full).type=='file','invalid source '..path)
+			return read(full)
+		end)
+		if verb=='declarations' then return print_inventory(rows) end
+	end
 	local storage=require('store').open(config.history_url(cfg,options,{PERFORMANCE_HISTORY_URL=os.getenv('PERFORMANCE_HISTORY_URL')}),cfg.project)
 	assert(storage.directory~=root and storage.directory:sub(1,#root+1)~=root..'/','history must be outside the measured project')
 	local runner=require('runner')
@@ -58,7 +88,8 @@ Exit 0 pass/approved, 1 failure/error, 2 usage, 3 unbaselined/inconclusive.
 			local encoded={}; for j,a in ipairs(r.command) do encoded[j]=enc.encode(a) end
 			r.command=encoded; r.command_encoding={name=enc.name,map_sha256=enc.map_sha256}
 			-- The full definition stores no duplicate raw argv bytes.
-			r.definition={name=r.case,metric=r.metric,mode=r.mode,sizes=r.definition.sizes,bounds=r.definition.bounds,policy=r.policy,timeout_ms=config.deadline_ms(r.definition)}
+			r.definition={name=r.case,metric=r.metric,mode=r.mode,sizes=r.definition.sizes,bounds=r.definition.bounds,
+				policy=r.policy,timeout_ms=config.deadline_ms(r.definition),declaration=r.definition.declaration}
 		end
 		storage:write(r)
 	end,now=provenance.now,id=provenance.id,

@@ -13,6 +13,11 @@
 			all = nixpkgs.lib.genAttrs systems;
 			pkgsFor = system: nixpkgs.legacyPackages.${system};
 			luaFor = pkgs: pkgs.luajit.withPackages (p: [ p.lua-cjson p.luv ]);
+			# All parsers and the C API come from the same locked nixpkgs.
+			parsers = pkgs: builtins.toJSON ({
+				runtime = "${pkgs.tree-sitter}/lib/libtree-sitter${pkgs.stdenv.hostPlatform.extensions.sharedLibrary}";
+			} // pkgs.lib.genAttrs [ "elixir" "ruby" "lua" "zig" "rust" "c" ]
+				(name: "${pkgs.tree-sitter.builtGrammars."tree-sitter-${name}"}/parser"));
 			# util-linux provides taskset for pinned (single-core/multicore) cases on Linux.
 			tools = pkgs: [ (luaFor pkgs) pkgs.bash pkgs.coreutils pkgs.gitMinimal ] ++ pkgs.lib.optionals pkgs.stdenv.hostPlatform.isLinux [ pkgs.util-linux ];
 			package = system:
@@ -28,6 +33,7 @@
 					strictDeps = true;
 					dontBuild = true;
 					doCheck = true;
+					PERFORMANCE_PARSERS = parsers pkgs;
 					PERFORMANCE_PRINTABLE_BINARY = "${printable-binary}";
 					CAPTURE_LIB = "${dotfiles}/bin/src/capture.bash";
 					PERFORMANCE_MODULE_CONTRACT = if moduleContract then "passed" else "failed";
@@ -51,6 +57,7 @@
 						makeWrapper "${luaFor pkgs}/bin/luajit" "$out/bin/performance-profile" \
 							--add-flags "$out/share/performance-profile/bin/performance-profile" \
 							--set PERFORMANCE_PRINTABLE_BINARY "${printable-binary}" \
+							--set PERFORMANCE_PARSERS '${parsers pkgs}' \
 							--prefix PATH ':' "${nixpkgs.lib.makeBinPath (tools pkgs)}"
 					'';
 					meta = {
@@ -70,6 +77,7 @@
 				let pkgs = pkgsFor system;
 				in { default = pkgs.mkShell {
 					packages = tools pkgs ++ [ pkgs.hyperfine ];
+					PERFORMANCE_PARSERS = parsers pkgs;
 					PERFORMANCE_PRINTABLE_BINARY = "${printable-binary}";
 					CAPTURE_LIB = "${dotfiles}/bin/src/capture.bash";
 					PERFORMANCE_MODULE_CONTRACT = if moduleContract then "passed" else "failed";
